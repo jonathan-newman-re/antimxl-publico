@@ -1,0 +1,12 @@
+{
+  "name": "antimxl",
+  "owner": { "name": "Antimxl" },
+  "description": "Antimxl: modo autónomo para Claude Code con interruptor, compactación por fases y panel de estado.",
+  "plugins": [
+    {
+      "name": "antimxl",
+      "source": "./",
+      "description": "Modo autónomo con interruptor, compactación por fases y panel de estado."
+    }
+  ]
+}

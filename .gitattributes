@@ -1,0 +1,5 @@
+# Finales de línea LF en todos los sistemas: el parche de status-pane y los scripts los necesitan así.
+* text=auto eol=lf
+*.patch text eol=lf
+*.cmd text eol=crlf
+*.png binary

@@ -1,0 +1,288 @@
+status-pane: parche para Windows (Antimxl). Base: naorlov/status-pane 3cf58a9.
+Se aplica en la raiz del clon con: git apply windows.patch (instalar.py lo hace en Windows).
+* hooks/status-gate.py: en Windows nunca os.kill (alli llama a TerminateProcess y mataria a
+  Claude Code, cuyo PID escribe el plugin en <sesion>.waiter.pid); comprueba el proceso con
+  OpenProcess + GetExitCodeProcess. UTF-8 explicito en stdin, stdout y archivos; rutas del
+  estado comparadas sin importar separador ni mayusculas; no pide status-pane-inbox-wait.
+  Ademas, en todas las plataformas:
+  . no cuenta como trabajo mcp__antimxl__fase: esa herramienta cierra el turno justo despues
+    de actualizar el estado, y sin la excepcion la compuerta pediria una vuelta extra en cada
+    cierre de fase;
+  . tampoco cuenta la contabilidad que no deja nada pendiente en el estado: ToolSearch,
+    PushNotification, TaskStop, TodoWrite, TaskCreate, TaskUpdate, TaskList, TaskGet,
+    mcp__ccd_turn__update_plan y mcp__ccd_session__mark_chapter;
+  . solo un Write, Edit o MultiEdit del archivo de estado lo pone al dia: leerlo ya no
+    basta, y una escritura cuyo resultado fue un error cuenta como trabajo pendiente;
+  . la carpeta del estado se compara con separador final, para que ~/.claude/status-old
+    no pase por ella.
+* bin/status-pane: curses y termios opcionales, para que la compuerta cargue parse() y
+  contradictions(); sin curses el visor sale con un mensaje claro (codigo 1).
+* plugin/hooks/register.tsx: rutas de transcript y de estado con / o \.
+Salvo esas excepciones, en macOS y Linux el comportamiento no cambia (y instalar.py solo
+aplica el parche en Windows).
+
+diff --git a/bin/status-pane b/bin/status-pane
+index b2eccff..39a6042 100755
+--- a/bin/status-pane
++++ b/bin/status-pane
+@@ -49,7 +49,12 @@ of finished steps. STATUS_PANE_SELECTION=on in the environment starts the pane w
+ 
+ from __future__ import annotations
+ 
+-import curses
++# Windows has no termios, and no curses where windows-curses has no wheel (ARM64). The status-gate
++# hook loads this file only for parse() and contradictions(), which need neither.
++try:
++    import curses
++except ImportError:
++    curses = None
+ import json
+ import locale
+ import os
+@@ -57,7 +62,10 @@ import re
+ import shutil
+ import subprocess
+ import sys
+-import termios
++try:
++    import termios
++except ImportError:
++    termios = None
+ import textwrap
+ import time
+ from dataclasses import dataclass, field
+@@ -1083,9 +1091,10 @@ def main(screen: curses.window) -> None:
+         curses.init_pair(pair, color, -1)
+     screen.timeout(500)
+     # The terminal driver takes Ctrl+V as "type the next key literally"; without that, it reaches the viewer.
+-    attributes = termios.tcgetattr(sys.stdin)
+-    attributes[3] &= ~termios.IEXTEN
+-    termios.tcsetattr(sys.stdin, termios.TCSANOW, attributes)
++    if termios is not None:
++        attributes = termios.tcgetattr(sys.stdin)
++        attributes[3] &= ~termios.IEXTEN
++        termios.tcsetattr(sys.stdin, termios.TCSANOW, attributes)
+     # The terminal reports the wheel itself, as the curses some Pythons link cannot; without
+     # reports it turns wheel turns into arrows, which walk the input's history.
+     sys.stdout.write(MOUSE_REPORTS_ON)
+@@ -1428,6 +1437,11 @@ def main(screen: curses.window) -> None:
+ 
+ 
+ if __name__ == "__main__":
++    if curses is None:
++        sys.exit(
++            "status-pane: este Python no tiene el módulo curses (windows-curses no existe para Windows ARM64); el visor no puede correr aquí.\n"
++            "status-pane: this Python has no curses module (windows-curses has no Windows ARM64 build); the viewer cannot run here."
++        )
+     locale.setlocale(locale.LC_ALL, "")
+     # ncurses otherwise holds a bare Escape for a second, waiting for the rest of a sequence.
+     os.environ.setdefault("ESCDELAY", "25")
+diff --git a/hooks/status-gate.py b/hooks/status-gate.py
+index dcffbd0..d4413e2 100755
+--- a/hooks/status-gate.py
++++ b/hooks/status-gate.py
+@@ -19,6 +19,25 @@ from pathlib import Path
+ STATUS_DIR = Path.home() / ".claude" / "status"
+ WAITER = "status-pane-inbox-wait"
+ READING_TOOLS = {"Read", "Grep", "Glob"}
++# Antimxl's phase close ends the turn itself, right after the status file was brought up to date.
++TURN_CLOSING_TOOLS = {"mcp__antimxl__fase"}
++# Bookkeeping that leaves the status file nothing to catch up on: loading tools, the desktop app's
++# task list and chapters, a notification, stopping a background task, the harness's own todo lists.
++BOOKKEEPING_TOOLS = {
++    "ToolSearch",
++    "PushNotification",
++    "TaskStop",
++    "TodoWrite",
++    "TaskCreate",
++    "TaskUpdate",
++    "TaskList",
++    "TaskGet",
++    "mcp__ccd_turn__update_plan",
++    "mcp__ccd_session__mark_chapter",
++}
++# Only a write that went through brings the status file up to date; reading it does not.
++WRITING_TOOLS = {"Write", "Edit", "MultiEdit"}
++WINDOWS = os.name == "nt"
+ 
+ 
+ def load_viewer():
+@@ -43,28 +62,79 @@ def typed_by_user(entry: dict) -> bool:
+     )
+ 
+ 
+-def is_status_upkeep(tool_input: dict) -> bool:
+-    return tool_input.get("file_path", "").startswith(str(STATUS_DIR)) or WAITER in tool_input.get(
+-        "command", ""
+-    )
++def comparable_path(path: str) -> str:
++    """On Windows, where the agent may write C:/… or c:\\…, the path with one separator and case."""
++    return os.path.normcase(os.path.normpath(path)) if WINDOWS else path
++
++
++def is_status_upkeep(name: str, tool_input: dict) -> bool:
++    if WAITER in tool_input.get("command", ""):
++        return True
++    file_path = comparable_path(tool_input.get("file_path", ""))
++    # The trailing separator keeps a sibling such as ~/.claude/status-old from passing for the folder.
++    return name in WRITING_TOOLS and file_path.startswith(os.path.join(comparable_path(str(STATUS_DIR)), ""))
++
++
++def failed_tool_uses(entries: list) -> set:
++    """Ids of the tool calls whose result came back as an error, as a Write of a file not read first."""
++    return {
++        block.get("tool_use_id")
++        for entry in entries
++        if entry.get("type") == "user" and isinstance(entry.get("message", {}).get("content"), list)
++        for block in entry["message"]["content"]
++        if isinstance(block, dict) and block.get("type") == "tool_result" and block.get("is_error")
++    }
+ 
+ 
+ def take_inbox_requests(inbox: Path) -> str:
+     taken = inbox.with_suffix(".inbox.taken")
+     try:
+-        inbox.rename(taken)
++        # Unlike rename(), replace() also overwrites a leftover .taken file on Windows.
++        inbox.replace(taken)
+     except FileNotFoundError:
+         return ""
+-    queued = taken.read_text().strip()
+-    with inbox.with_suffix(".delivered").open("a") as delivered:
+-        delivered.write(taken.read_text())
++    queued = taken.read_text(encoding="utf-8").strip()
++    # newline="" keeps \n line ends on Windows too, as the status-pane-inbox plugin writes them.
++    with inbox.with_suffix(".delivered").open("a", encoding="utf-8", newline="") as delivered:
++        delivered.write(taken.read_text(encoding="utf-8"))
+     taken.unlink()
+     return queued
+ 
+ 
++def windows_process_running(pid: int) -> bool:
++    """
++    Asks Windows whether the process is still running. os.kill(pid, 0) would terminate it there,
++    and the pid is often Claude Code's own, which the status-pane-inbox plugin writes.
++    """
++    if not 0 < pid <= 0xFFFFFFFF:
++        return False
++    import ctypes
++    from ctypes import wintypes
++
++    process_query_limited_information, still_active = 0x1000, 259
++    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
++    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
++    kernel32.OpenProcess.restype = wintypes.HANDLE
++    kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
++    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
++    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
++    kernel32.CloseHandle.restype = wintypes.BOOL
++    handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
++    if not handle:
++        return False
++    try:
++        exit_code = wintypes.DWORD()
++        return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))) and exit_code.value == still_active
++    finally:
++        kernel32.CloseHandle(handle)
++
++
+ def waiter_running(path: Path) -> bool:
+     try:
+-        os.kill(int(path.with_suffix(".waiter.pid").read_text()), 0)
++        pid = int(path.with_suffix(".waiter.pid").read_text(encoding="utf-8"))
++        if WINDOWS:
++            return windows_process_running(pid)
++        os.kill(pid, 0)
+     except (OSError, ValueError):
+         return False
+     return True
+@@ -72,12 +142,14 @@ def waiter_running(path: Path) -> bool:
+ 
+ def block_reasons(hook_input: dict, path: Path) -> list[str]:
+     try:
+-        with open(hook_input["transcript_path"]) as f:
++        with open(hook_input["transcript_path"], encoding="utf-8") as f:
+             entries = [json.loads(line) for line in f if line.strip()]
+     except (KeyError, OSError, json.JSONDecodeError):
+         return []
+ 
+     last_prompt_index = max((i for i, e in enumerate(entries) if typed_by_user(e)), default=0)
++    # A status write that failed changed nothing: it counts as work the file is still behind on.
++    failed = failed_tool_uses(entries[last_prompt_index:])
+     last_work_index = last_status_index = -1
+     for i, entry in enumerate(entries[last_prompt_index:], last_prompt_index):
+         if entry.get("type") != "assistant":
+@@ -85,9 +157,10 @@ def block_reasons(hook_input: dict, path: Path) -> list[str]:
+         for block in entry.get("message", {}).get("content", []):
+             if not isinstance(block, dict) or block.get("type") != "tool_use":
+                 continue
+-            if is_status_upkeep(block.get("input", {})):
++            name = block.get("name")
++            if is_status_upkeep(name, block.get("input", {})) and block.get("id") not in failed:
+                 last_status_index = i
+-            elif block.get("name") not in READING_TOOLS:
++            elif name not in READING_TOOLS | TURN_CLOSING_TOOLS | BOOKKEEPING_TOOLS:
+                 last_work_index = i
+ 
+     reasons = []
+@@ -97,7 +170,7 @@ def block_reasons(hook_input: dict, path: Path) -> list[str]:
+             "Edit so its steps and Waiting on you match where things stand."
+         )
+     viewer = load_viewer()
+-    if contradictions := viewer.contradictions(viewer.parse(path.read_text())):
++    if contradictions := viewer.contradictions(viewer.parse(path.read_text(encoding="utf-8"))):
+         reasons.append(
+             f"The steps in the live status file {path} contradict themselves:\n"
+             + "\n".join(f"- {line}" for line in contradictions)
+@@ -115,7 +188,9 @@ def block_reasons(hook_input: dict, path: Path) -> list[str]:
+             "Turn each into plan changes in the status file: steps added, changed or ticked, or a "
+             "question under Waiting on you. Never quote the user or say who asked for a step."
+         )
+-    if not waiter_is_running:
++    # On Windows only the status-pane-inbox plugin wakes the session: status-pane-inbox-wait is a POSIX
++    # script whose $$ is no Windows pid, and Claude cannot start the plugin, so asking would only cost a turn.
++    if not waiter_is_running and not WINDOWS:
+         reasons.append(
+             f"Nothing will wake this session when the user queues a request. Run "
+             f"`~/.claude/bin/{WAITER} {hook_input.get('session_id')}` with Bash and "
+@@ -125,6 +200,9 @@ def block_reasons(hook_input: dict, path: Path) -> list[str]:
+ 
+ 
+ def main() -> None:
++    # Claude Code sends and reads hook JSON as UTF-8; Python on Windows would use the ANSI code page.
++    sys.stdin.reconfigure(encoding="utf-8")
++    sys.stdout.reconfigure(encoding="utf-8")
+     hook_input = json.load(sys.stdin)
+     if hook_input.get("stop_hook_active"):
+         return
+diff --git a/plugin/hooks/register.tsx b/plugin/hooks/register.tsx
+index 81ef532..c5bcf12 100644
+--- a/plugin/hooks/register.tsx
++++ b/plugin/hooks/register.tsx
+@@ -18,7 +18,7 @@ async function claudePidForSession($: EngineInterface, home: string, sessionId:
+ 
+ async function deliverInbox($: EngineInterface, home: string, claudePidBySession: Map<string, string | undefined>): Promise<'delivered' | 'dropped' | 'skipped'> {
+   const { transcriptPath } = await $.session.info()
+-  const sessionId = transcriptPath.split('/').pop()?.replace(/\.jsonl$/, '')
++  const sessionId = transcriptPath.split(/[\\/]/).pop()?.replace(/\.jsonl$/, '')
+   if (!sessionId) return 'skipped'
+   const sessionFilePrefix = `${home}/.claude/status/${sessionId}`
+   if (!(await exists($, `${sessionFilePrefix}.md`))) return 'skipped'
+@@ -57,7 +57,7 @@ async function deliverInbox($: EngineInterface, home: string, claudePidBySession
+   return 'delivered'
+ }
+ 
+-const STATUS_FILE = /\/\.claude\/status\/[^/]+\.md$/
++const STATUS_FILE = /[\\/]\.claude[\\/]status[\\/][^\\/]+\.md$/
+ const STEP = /^(\s*)- \[([x>~ ])\] (.*)$/
+ 
+ // The status-pane-request-view plugin strips this line when it draws the request.
+@@ -101,7 +101,7 @@ const requestsByCall = atom({ plugin: 'status-pane-inbox', key: 'requestsByCall'
+ // Where this session's status files are, as ~/.claude/status/<session id>; none without a status file.
+ async function statusFilePrefix($: EngineInterface): Promise<string | undefined> {
+   const home = await $.env.get('HOME')
+-  const sessionId = (await $.session.info()).transcriptPath.split('/').pop()?.replace(/\.jsonl$/, '')
++  const sessionId = (await $.session.info()).transcriptPath.split(/[\\/]/).pop()?.replace(/\.jsonl$/, '')
+   if (!home || !sessionId) return undefined
+   const prefix = `${home}/.claude/status/${sessionId}`
+   return (await exists($, `${prefix}.md`)) ? prefix : undefined

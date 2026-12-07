@@ -1,0 +1,5 @@
+{
+  "_nota": "Copia pública: cualquier cuenta usa Antimxl. Para limitarla a ciertos correos, quita «abierto» y autoriza cada uno con `antimxl autorizar <correo>` (guarda el SHA-256 del correo, no el correo).",
+  "abierto": true,
+  "huellas": []
+}

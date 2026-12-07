@@ -1,0 +1,6 @@
+.claude-plugin/types/
+*.log
+*.bak
+*.tmp
+__pycache__/
+.DS_Store
