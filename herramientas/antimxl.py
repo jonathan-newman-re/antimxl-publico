@@ -24,6 +24,8 @@ CASA = Path.home()
 DATOS = CASA / ".antimxl"
 ESTADO = DATOS / "estado.json"
 CONFIG = DATOS / "config.json"
+# La autorización del titular para que el agente antimxl:copiloto decida por él las preguntas con opción recomendada.
+COPILOTO = DATOS / "copiloto.json"
 SESIONES = DATOS / "sesiones"
 PLATAFORMAS = DATOS / "plataformas.json"
 FICHA_CUADRO = DATOS / "ficha-cuadro.md"
@@ -144,9 +146,12 @@ def cmd_estado(a) -> int:
     vivas = [s for s in sesiones if not s.get("terminada")]
     if a.json:
         print(json.dumps({"activo": activo, "autorizado": autorizado, "sesiones_abiertas": len(vivas),
-                          "sesiones_con_antimxl": sum(s.get("antimxl") == "activo" for s in vivas)}, ensure_ascii=False))
+                          "sesiones_con_antimxl": sum(s.get("antimxl") == "activo" for s in vivas),
+                          "copiloto": bool(copiloto_desde())}, ensure_ascii=False))
         return 0
     print(f"Antimxl: {'ENCENDIDO' if activo else 'apagado'}")
+    desde = copiloto_desde()
+    print(f"Copiloto: {f'encendido desde {desde}' if desde else 'apagado'}")
     if abierto:
         print("Acceso: abierto, lo usa cualquier cuenta de Claude")
     elif autorizado is None:
@@ -178,6 +183,32 @@ def cmd_encender(a) -> int:
 def cmd_apagar(a) -> int:
     cambiar(False, a.por)
     print("Antimxl apagado. Las sesiones abiertas lo notan en segundos; `antimxl encender` lo reactiva.")
+    return 0
+
+
+COPILOTO_HACE = ("cuando la sesión vaya a dejarte preguntas, el agente antimxl:copiloto decide las que tienen opción "
+                 "recomendada y no te están reservadas, y la sesión sigue; las demás te esperan como siempre")
+COPILOTO_NO_CUBRE = "gastos, secretos, 2FA, OAuth, términos, envíos, publicar ni los permisos de Claude Code"
+
+
+def copiloto_desde() -> str:
+    """El día (AAAA-MM-DD) desde el que el copiloto está encendido, o "" si está apagado. Lo mismo que lee el mod."""
+    c = leer_json(COPILOTO, {}) or {}
+    m = re.match(r"\d{4}-\d{2}-\d{2}", str(c.get("cambiado", ""))) if isinstance(c, dict) and c.get("activo") is True else None
+    return m.group(0) if m else ""
+
+
+def cmd_copiloto(a) -> int:
+    # Encenderlo es la autorización expresa del titular: la corre él, o la sesión cuando él lo pide con sus palabras.
+    if a.accion:
+        escribir_json(COPILOTO, {"activo": a.accion == "encender", "cambiado": ahora(), "por": a.por})
+    desde = copiloto_desde()
+    if desde:
+        print(f"Copiloto encendido desde {desde}: {COPILOTO_HACE}.")
+        print(f"No cubre: {COPILOTO_NO_CUBRE}. `antimxl copiloto apagar` lo apaga.")
+    else:
+        print(f"Copiloto apagado. Encendido, {COPILOTO_HACE}. `antimxl copiloto encender` lo enciende.")
+    print("Las sesiones abiertas lo notan en su siguiente mensaje.")
     return 0
 
 
@@ -1324,6 +1355,10 @@ def main(argv=None) -> int:
         x = sub.add_parser(nombre, help=ayuda)
         x.add_argument("--por", default="cli", help="quién lo cambia (por ejemplo, cli)")
         x.set_defaults(fn=fn)
+    cp = sub.add_parser("copiloto", help="el agente que decide por el titular las preguntas con opción recomendada")
+    cp.add_argument("accion", nargs="?", choices=("encender", "apagar"))
+    cp.add_argument("--por", default="cli", help="quién lo cambia (por ejemplo, cli)")
+    cp.set_defaults(fn=cmd_copiloto)
     s = sub.add_parser("sesiones", help="sesiones de Claude con su estado de Antimxl")
     s.add_argument("--json", action="store_true")
     s.add_argument("--todas", action="store_true", help="incluye las terminadas")

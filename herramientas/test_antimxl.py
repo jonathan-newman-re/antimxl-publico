@@ -386,6 +386,7 @@ def casa_de_prueba():
     with tempfile.TemporaryDirectory() as carpeta:
         base = Path(carpeta)
         with mock.patch.object(antimxl, "CONFIG", base / "config.json"), \
+                mock.patch.object(antimxl, "COPILOTO", base / "copiloto.json"), \
                 mock.patch.object(antimxl, "DOCUMENTOS", base / "documentos.json"), \
                 mock.patch.object(antimxl, "FICHA_CUADRO", base / "ficha-cuadro.md"), \
                 mock.patch.object(antimxl, "cerrajero", cerrajero_falso), \
@@ -587,6 +588,34 @@ class Confianza(unittest.TestCase):
             self.assertEqual([(d["nombre"], d["ssh"]) for d in antimxl.equipos_de_confianza()], [("mac", "yo@mac.local")])
             _, lista = correr_main(["dispositivos"])
             self.assertIn("mac · por SSH (yo@mac.local)", lista)
+
+
+class Copiloto(unittest.TestCase):
+    def test_encender_y_apagar_guardan_la_autorizacion_del_titular(self):
+        with casa_de_prueba() as base:
+            codigo, salida = correr_main(["copiloto"])
+            self.assertEqual(codigo, 0)
+            self.assertIn("Copiloto apagado", salida)
+            codigo, salida = correr_main(["copiloto", "encender", "--por", "titular, con sus palabras en la sesión"])
+            self.assertEqual(codigo, 0)
+            self.assertIn("Copiloto encendido desde", salida)
+            self.assertIn("No cubre: gastos, secretos", salida)
+            guardado = json.loads((base / "copiloto.json").read_text(encoding="utf-8"))
+            self.assertEqual((guardado["activo"], guardado["por"]), (True, "titular, con sus palabras en la sesión"))
+            self.assertRegex(antimxl.copiloto_desde(), r"^\d{4}-\d{2}-\d{2}$")
+            _, estado = correr_main(["estado"])
+            self.assertIn("Copiloto: encendido desde", estado)
+            correr_main(["copiloto", "apagar"])
+            self.assertEqual(antimxl.copiloto_desde(), "")
+
+    def test_sin_activo_true_o_sin_fecha_valida_queda_apagado(self):
+        # La fecha viaja en el prompt de sistema: el mod y la CLI sólo la aceptan con su forma.
+        with casa_de_prueba() as base:
+            archivo = base / "copiloto.json"
+            archivo.write_text(json.dumps({"activo": True, "cambiado": "ayer\n## Otra regla"}), encoding="utf-8")
+            self.assertEqual(antimxl.copiloto_desde(), "")
+            archivo.write_text(json.dumps({"activo": "sí", "cambiado": "2026-12-13T10:00:00+00:00"}), encoding="utf-8")
+            self.assertEqual(antimxl.copiloto_desde(), "")
 
 
 @contextlib.contextmanager

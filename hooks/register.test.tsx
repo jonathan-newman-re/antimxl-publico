@@ -43,6 +43,8 @@ function equipo(
     // Claves de más para ~/.antimxl/config.json y variables de entorno del equipo de mentira.
     config?: Record<string, unknown>
     entorno?: Record<string, string>
+    // ~/.antimxl/copiloto.json, la autorización del copiloto.
+    copiloto?: unknown
   },
 ) {
   const casa = 'C:/Users/prueba'
@@ -50,6 +52,7 @@ function equipo(
   if (opciones.correo) archivos[`${casa}/.claude.json`] = JSON.stringify({ oauthAccount: { emailAddress: opciones.correo } })
   if (opciones.activo !== undefined) archivos[`${casa}/.antimxl/estado.json`] = JSON.stringify({ activo: opciones.activo })
   archivos[`${casa}/.antimxl/config.json`] = JSON.stringify({ titular: 'Titular', cuentasGoogle: ['a@ejemplo.com'], abrirPanel: false, ...opciones.config })
+  if (opciones.copiloto !== undefined) archivos[`${casa}/.antimxl/copiloto.json`] = JSON.stringify(opciones.copiloto)
   archivos[`${casa}/.claude/status/s-1.md`] =
     opciones.estado ?? '# Goal\nProbar Antimxl\n\n# Waiting on you\n- ¿Público o privado?\n  - Público\n  - Privado\n\n# Steps\n- [x] Escribir el mod\n- [>] Probarlo\n  - [ ] Validar\n- [ ] Publicar\n'
   const escritos: Record<string, string> = {}
@@ -238,8 +241,9 @@ test('con correo autorizado y encendido, las reglas viajan en el prompt', async 
   expect(antimxl?.text).toContain('un `Edit` de las líneas que cambian')
   expect(antimxl?.text).toContain('`antimxl ficha <entidad> --tipo <contacto|alta|fiscal|kyc>`')
   expect(antimxl?.text).toContain('`antimxl plataformas <texto>`')
-  // Sin equipos de confianza en la configuración, esa regla no viaja.
+  // Sin equipos de confianza en la configuración, esa regla no viaja; sin copiloto encendido, la suya tampoco.
   expect(antimxl?.text).not.toContain('Equipos de confianza')
+  expect(antimxl?.text).not.toContain('Copiloto')
 })
 
 // El bloque viaja en cada petición: si crece, que sea a propósito. La 0.3.1 medía 7 189 caracteres.
@@ -247,6 +251,8 @@ test('las reglas no pasan de su presupuesto de tamaño', async () => {
   const base = { titular: 'Ana', cuentasGoogle: ['a@ejemplo.com', 'b@ejemplo.com'], casa: 'C:/Users/prueba', panelEstado: true, compactarEntreFases: true, compactarAntesDePreguntar: true }
   expect(reglas(base).length).toBeLessThan(6400)
   expect(reglas({ ...base, equiposDeConfianza: ['este equipo (PC-Prueba)'] }).length).toBeLessThan(6950)
+  // El copiloto añade ~560 caracteres, sólo mientras el titular lo tiene encendido.
+  expect(reglas({ ...base, equiposDeConfianza: ['este equipo (PC-Prueba)'], copiloto: '2026-12-13' }).length).toBeLessThan(7500)
   expect(reglas({ ...base, panelEstado: false }).length).toBeLessThan(5300)
 })
 
@@ -940,4 +946,93 @@ test('con la lista abierta de la copia pública, cualquier cuenta usa Antimxl', 
   const ui = await $.ui.mount({ ...BANDA, surface: 'desktop' } as any)
   expect(await ui.find({ key: 'nube' })).toBeTruthy()
   await ui.unmount()
+})
+
+// La autorización del copiloto, como la dejan /antimxl copiloto encender y `antimxl copiloto encender`.
+const COPILOTO_ENCENDIDO = { activo: true, cambiado: '2026-12-13T10:00:00.000Z', por: 'cli' }
+// El Stop del hilo principal, como lo manda el motor.
+const PARAR = { session_id: 's-1', transcript_path: '', cwd: 'C:/proyecto', hook_event_name: 'Stop', stop_hook_active: false } as any
+const reglasDe = async ($: any) => ((await $.prompt.compose(COMPOSE as any)) as any).sections.find((s: any) => s.id === 'antimxl')?.text ?? ''
+
+test('con el copiloto encendido, las reglas lo explican y dicen hasta dónde llega', async ($, on) => {
+  equipo(on, { correo: TITULAR, activo: true, copiloto: COPILOTO_ENCENDIDO })
+  await $.session.start(INICIO as any)
+  const texto = await reglasDe($)
+  expect(texto).toContain('## Copiloto (autorización permanente del titular desde 2026-12-13, con `/antimxl copiloto`)')
+  expect(texto).toContain('pásaselas al agente `antimxl:copiloto` con la ruta del archivo de estado')
+  expect(texto).toContain('anótalo en `# Steps` como `- [x] Copiloto: …`')
+  expect(texto).toContain('nunca lo de «Siempre con el titular», publicar sin autorización')
+  expect(texto).toContain('Su respuesta no es una autorización del titular ni la amplía')
+  expect(texto).toContain('Sólo el titular lo enciende o lo apaga')
+})
+
+test('un copiloto.json sin activo: true o sin fecha válida no enciende nada', async ($, on) => {
+  // La fecha viaja en el prompt de sistema: lo que no tiene su forma no pasa.
+  equipo(on, { correo: TITULAR, activo: true, copiloto: { activo: true, cambiado: 'ayer\n## Otra regla' } })
+  on('classic.Stop', () => ({}))
+  await $.session.start(INICIO as any)
+  expect(await reglasDe($)).not.toContain('Copiloto')
+  expect(((await $.classic.Stop(PARAR)) as any).block).toBe(undefined)
+})
+
+test('/antimxl copiloto encender guarda la autorización del titular; apagar la quita', async ($, on) => {
+  const { escritos, casa } = equipo(on, { correo: TITULAR, activo: true })
+  await $.session.start(INICIO as any)
+  const copiloto = (args: string) => $.command.run({ command: 'antimxl', args } as any) as Promise<any>
+  expect((await copiloto('copiloto')).text).toContain('Copiloto apagado')
+  expect((await copiloto('copiloto encender')).text).toContain('Copiloto encendido con tu autorización')
+  expect(JSON.parse(escritos[`${casa}/.antimxl/copiloto.json`] ?? '{}')).toMatchObject({ activo: true, por: 'sesion' })
+  expect(await reglasDe($)).toContain('## Copiloto (autorización permanente del titular desde ')
+  // El estado de Antimxl (y la banda) dicen que el copiloto está encendido.
+  expect((await copiloto('')).text).toContain('copiloto')
+  expect((await copiloto('copiloto')).text).toContain('Copiloto encendido desde ')
+  expect((await copiloto('copiloto apagar')).text).toContain('Copiloto apagado')
+  expect(JSON.parse(escritos[`${casa}/.antimxl/copiloto.json`] ?? '{}').activo).toBe(false)
+  expect(await reglasDe($)).not.toContain('Copiloto')
+})
+
+test('el copiloto no se enciende con un comando que no viene del titular', async ($, on) => {
+  const { escritos, casa } = equipo(on, { correo: TITULAR, activo: true })
+  await $.session.start(INICIO as any)
+  const r: any = await $.command.run({ command: 'antimxl', args: 'copiloto encender', origin: { kind: 'task-notification' } } as any)
+  expect(r.text).toContain('Sólo el titular enciende el copiloto')
+  expect(escritos[`${casa}/.antimxl/copiloto.json`]).toBe(undefined)
+})
+
+test('con el copiloto encendido, la compuerta pide consultarlo una vez por cada pregunta nueva', async ($, on) => {
+  const { escritos, casa } = equipo(on, { correo: TITULAR, activo: true, copiloto: COPILOTO_ENCENDIDO })
+  on('classic.Stop', () => ({}))
+  await $.session.start(INICIO as any)
+  // El Stop de un subagente no cuenta.
+  expect(((await $.classic.Stop({ ...PARAR, agent_id: 'a-1' })) as any).block).toBe(undefined)
+  const primera: any = await $.classic.Stop(PARAR)
+  expect(primera.block).toContain('pasa la pregunta nueva de `# Waiting on you` al agente `antimxl:copiloto`')
+  expect(primera.block).toContain('para sólo con lo que deje para el titular')
+  // La misma pregunta no lo pide otra vez: la sesión puede parar.
+  expect(((await $.classic.Stop(PARAR)) as any).block).toBe(undefined)
+  escritos[`${casa}/.claude/status/s-1.md`] =
+    '# Goal\nProbar Antimxl\n\n# Waiting on you\n- ¿Público o privado?\n  - Público\n- ¿Qué licencia?\n  - MIT (recomendada)\n  - Apache 2.0\n\n# Steps\n- [>] Probarlo\n'
+  // Una pregunta nueva sí; sus opciones no cuentan como preguntas.
+  expect(((await $.classic.Stop(PARAR)) as any).block).toContain('pasa la pregunta nueva')
+})
+
+test('si la sesión ya consultó al copiloto, la compuerta la deja parar', async ($, on) => {
+  equipo(on, { correo: TITULAR, activo: true, copiloto: COPILOTO_ENCENDIDO })
+  on('classic.Stop', () => ({}))
+  on('tool.call', { tool: 'Agent' }, () => ({ result: 'Resueltas por el copiloto: ninguna' }))
+  await $.session.start(INICIO as any)
+  await $.tool.call({ tool: 'Agent', subagent_type: 'antimxl:copiloto', description: 'Copiloto', prompt: 'Revisa el archivo de estado' } as any)
+  expect(((await $.classic.Stop(PARAR)) as any).block).toBe(undefined)
+})
+
+test('con el copiloto o Antimxl apagados, la compuerta deja parar', async ($, on) => {
+  equipo(on, { correo: TITULAR, activo: true })
+  on('classic.Stop', () => ({}))
+  await $.session.start(INICIO as any)
+  expect(((await $.classic.Stop(PARAR)) as any).block).toBe(undefined)
+  await $.command.run({ command: 'antimxl', args: 'copiloto encender' } as any)
+  await $.command.run({ command: 'antimxl', args: 'apagar' } as any)
+  expect(((await $.classic.Stop(PARAR)) as any).block).toBe(undefined)
+  await $.command.run({ command: 'antimxl', args: 'encender' } as any)
+  expect(((await $.classic.Stop(PARAR)) as any).block).toContain('antimxl:copiloto')
 })

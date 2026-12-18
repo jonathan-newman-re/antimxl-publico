@@ -15,13 +15,14 @@ Modo autónomo para Claude Code. Con Antimxl encendido, una sesión lleva el obj
 - **Accesos**: usa las sesiones ya abiertas del navegador y las CLIs y un registro local de plataformas (`~/.antimxl/plataformas.json`, que se consulta con `antimxl plataformas <texto>`). Al empezar una tarea, `antimxl preflight "<tarea>"` verifica de una vez las sesiones que va a pedir (sólo con órdenes de lectura, sin mostrar su salida) y junta lo que caducó en una sola petición al titular.
 - **Formularios con la ficha de Cerrajero.** `antimxl ficha <entidad> --tipo <contacto|alta|fiscal|kyc>` compara la ficha con lo que pide ese tipo de formulario y dice qué hay, qué falta, qué llaves y qué documentos, sin mostrar ningún valor; `--preguntas` lo convierte en un cuestionario para el titular, con la orden que guarda cada respuesta. Así la sesión pide todo lo que falta de una sola vez, antes de abrir el formulario, y no vuelve a preguntar lo que ya se guardó. `antimxl documento` lleva el índice de dónde está cada archivo (acta, constancia fiscal, comprobante de domicilio…).
 - **Equipos de confianza.** `antimxl confiar` guarda una autorización permanente del titular para que la sesión haga cambios locales en ese equipo sin preguntar (abajo).
+- **Copiloto.** `/antimxl copiloto encender` guarda tu autorización para que el agente `antimxl:copiloto` decida por ti, con la opción recomendada, las preguntas que no te están reservadas: la sesión sigue sola y sólo te esperan las tuyas (abajo).
 - **Menos contexto.** El bloque de reglas tiene un tope de tamaño que vigila una prueba; la skill es un núcleo corto con referencias que se leen sólo cuando tocan; el estado se actualiza editando las líneas que cambian; y `mcp__antimxl__fase` dice cuánto falta para compactar, para no gastar una llamada en cada fase corta.
 
 Cerrajero (bóveda local de datos y llaves) es una integración opcional: sin ella Antimxl funciona igual, y los datos secretos los escribe el titular.
 
 ## Lo que Antimxl nunca hace por su cuenta
 
-Compras, pagos o cualquier gasto; escribir contraseñas, tarjetas, cuentas bancarias o identificaciones (las pega el titular desde su bóveda); resolver CAPTCHA o 2FA; aceptar términos o consentimientos OAuth nuevos; aprobar avisos de permisos de Claude Code. Enviar mensajes, publicar, crear cuentas o enviar formularios sólo cuando la petición de la sesión lo nombra. Push, PR y deploys siguen la política de publicación.
+Compras, pagos o cualquier gasto; escribir contraseñas, tarjetas, cuentas bancarias o identificaciones (las pega el titular desde su bóveda); resolver CAPTCHA o 2FA; aceptar términos o consentimientos OAuth nuevos; aprobar avisos de permisos de Claude Code o cambiar su modo de permisos. Enviar mensajes, publicar, crear cuentas o enviar formularios sólo cuando la petición de la sesión lo nombra. Push, PR y deploys siguen la política de publicación.
 
 ## Política de publicación
 
@@ -62,6 +63,24 @@ La lista vive en `~/.antimxl/config.json` (`dispositivosDeConfianza`) y el mod l
 | Arrancar y parar procesos locales | Todo lo que sale del equipo: publicar, enviar, push |
 
 Es una instrucción para la sesión, no un cambio en Claude Code: el modo de permisos sigue igual y los avisos de permisos los sigues aprobando tú. La sesión nunca añade un equipo por su cuenta.
+
+## Copiloto
+
+Para que la sesión no se detenga por preguntas que tienen una opción recomendada:
+
+```
+/antimxl copiloto encender      o en la terminal: antimxl copiloto encender
+/antimxl copiloto apagar
+/antimxl copiloto               ¿está encendido?
+```
+
+Encenderlo es tu autorización permanente (se guarda en `~/.antimxl/copiloto.json`, con fecha) para que el agente `antimxl:copiloto` decida por ti las preguntas que la sesión iba a dejarte y que no te están reservadas. Antes de parar, la sesión le pasa las preguntas de `# Waiting on you`; lo que él resuelve se aplica como decisión de la sesión (queda en `# Steps` como `Copiloto: …`) y la sesión sigue. Si la sesión se olvida de consultarlo, una compuerta del mod (un hook `Stop`) no la deja parar hasta hacerlo, una vez por pregunta nueva. La banda dice «copiloto» mientras está encendido.
+
+| Decide, con la opción recomendada | Nunca decide: te espera a ti |
+| --- | --- |
+| Lo local y reversible dentro de lo que pediste: nombres, enfoque o diseño, orden del trabajo, ramas y commits locales, configuración del proyecto | Gastos, secretos, 2FA, OAuth y términos; enviar, publicar, crear cuentas, push, PR, deploy y merge; borrados definitivos; los permisos de Claude Code; lo que sólo tú sabes |
+
+El copiloto es de sólo lectura: no edita, no corre órdenes, no publica. Su respuesta no es una autorización tuya ni la amplía, y sólo tú lo enciendes (el comando no vale si lo manda un plugin o un aviso). Tampoco cambia el modo de permisos de Claude Code: si quieres omitir los avisos de permisos, elige ese modo tú en la app.
 
 ## Ficha y formularios
 
@@ -115,8 +134,9 @@ python antimxl/herramientas/antimxl.py instalar --origen jonathan-newman-re/anti
 /antimxl compactar       compacta en el siguiente reposo
 /antimxl nube [nota]     deja en la caja del prompt el pedido para continuar en la nube (el botón Nube lo manda de un clic)
 /antimxl mandato [objetivo]   llena la caja del prompt con la plantilla del mandato
+/antimxl copiloto [encender|apagar]   el copiloto decide por ti las preguntas con opción recomendada que no te están reservadas
 
-antimxl estado | encender | apagar | sesiones | plataformas [texto] | preflight [tarea] | config [clave valor]
+antimxl estado | encender | apagar | copiloto [encender|apagar] | sesiones | plataformas [texto] | preflight [tarea] | config [clave valor]
 antimxl ficha [entidad] [--tipo T] [--preguntas] [--guardar] | documento [entidad] [tipo] [ubicación]
 antimxl confiar [nombre] [--ssh host] | desconfiar [nombre] | dispositivos
 ```

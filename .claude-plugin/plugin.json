@@ -1,7 +1,7 @@
 {
   "name": "antimxl",
-  "version": "0.5.0",
-  "description": "Modo autónomo para Claude Code: avanza sin pausas hasta el objetivo o hasta una publicación que el titular no autorizó, compacta el contexto entre fases y antes de preguntar, panel de estado en vivo, mandato con autorizaciones textuales, cuadro de la ficha para formularios, equipos de confianza, botón «Nube» para continuar la sesión en la nube e interruptor (/antimxl y CLI). Acceso abierto o por correos autorizados.",
+  "version": "0.6.0",
+  "description": "Modo autónomo para Claude Code: avanza sin pausas hasta el objetivo o hasta una publicación que el titular no autorizó, compacta el contexto entre fases y antes de preguntar, panel de estado en vivo, mandato con autorizaciones textuales, cuadro de la ficha para formularios, equipos de confianza, copiloto que decide las preguntas con opción recomendada que no son del titular, botón «Nube» para continuar la sesión en la nube e interruptor (/antimxl y CLI). Acceso abierto o por correos autorizados.",
   "author": { "name": "Antimxl" },
   "license": "MIT",
   "types": "./types/index.d.ts"

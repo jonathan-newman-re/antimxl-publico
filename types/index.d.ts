@@ -23,6 +23,8 @@ export type Vista = {
   // El «seguir» que el motor descartó, guardado hasta que el titular escriba. Opcional: los valores
   // guardados por versiones anteriores (forma vista-1) no lo traen.
   pausa?: string
+  // El copiloto encendido (con Antimxl activo). Opcional: las versiones anteriores no lo guardaban.
+  copiloto?: boolean
 }
 
 export type TipoDeTarea = 'fase' | 'pregunta' | 'umbral' | 'manual'

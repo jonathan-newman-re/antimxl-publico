@@ -20,6 +20,10 @@ import { reglas } from './reglas'
 
 const PANEL = 'antimxl'
 const FASE = 'mcp__antimxl__fase'
+// El agente de agents/copiloto.md: decide por el titular las preguntas con opción recomendada que no le están reservadas.
+const COPILOTO = 'antimxl:copiloto'
+const QUE_HACE_EL_COPILOTO =
+  'Cuando la sesión vaya a dejarte preguntas, el agente antimxl:copiloto decide las que tienen opción recomendada y no te están reservadas, y la sesión sigue; las demás te esperan como siempre. Gastos, secretos, 2FA, OAuth, términos, envíos, publicar y los permisos de Claude Code siguen siendo tuyos.'
 const FASE_FALLIDA = 'Antimxl no pudo registrar la fase; sigue con normalidad en este turno.'
 
 type Config = {
@@ -124,6 +128,9 @@ let inicioDeTurno = 0
 let tokensAlEnviar = 0
 // Un «Nube» en curso: un segundo clic antes de que termine su turno no manda otro pedido.
 let nubePendiente = false
+// Las preguntas de Waiting on you que el copiloto ya revisó o que la compuerta ya le mandó revisar.
+// shortcut: vive en el módulo, así que tras recargar el mod la compuerta las manda revisar una vez más; si molesta, pasarla a $.state.
+const revisadas = new Set<string>()
 
 const CONSERVAR =
   'Conserva: el objetivo de la sesión y lo que pidió el titular; las autorizaciones explícitas del titular, textuales (qué acción, sobre qué y hasta dónde), como están en su petición o en `# Authorized` del archivo de estado; decisiones tomadas y por qué; archivos, rutas, ramas, comandos y URLs importantes; lo verificado y cómo; lo pendiente y el siguiente paso; preguntas abiertas al titular. Descarta salidas largas de herramientas y lecturas ya resumidas.'
@@ -151,6 +158,13 @@ async function encendido($: EngineInterface): Promise<boolean> {
 
 async function estaActivo($: EngineInterface): Promise<boolean> {
   return autorizado && casa !== '' && (await encendido($))
+}
+
+// Desde qué día está encendido el copiloto (AAAA-MM-DD), o '' si está apagado. Lo escriben `/antimxl copiloto` y
+// `antimxl copiloto`; se lee en cada uso, como el interruptor. La fecha viaja en el prompt de sistema: sólo pasa con su forma.
+async function copilotoDesde($: EngineInterface): Promise<string> {
+  const c = await leerJson<{ activo?: unknown; cambiado?: unknown }>($, `${casa}/.antimxl/copiloto.json`)
+  return c?.activo === true ? (/^\d{4}-\d{2}-\d{2}/.exec(String(c.cambiado ?? ''))?.[0] ?? '') : ''
 }
 
 async function cambiar($: EngineInterface, activo: boolean): Promise<void> {
@@ -213,6 +227,16 @@ function parsearEstado(texto: string): EstadoSesion {
   return estado
 }
 
+// El archivo de estado de status-pane de esta sesión, ya leído; null sin panel o sin archivo.
+async function leerEstado($: EngineInterface): Promise<EstadoSesion | null> {
+  if (!config.panelEstado || !sesion) return null
+  try {
+    return parsearEstado(await $.fs.read(`${casa}/.claude/status/${sesion}.md`))
+  } catch {
+    return null
+  }
+}
+
 // Tokens de la conversación (sin prompt de sistema ni herramientas) cuando el motor da el desglose.
 async function tokensDeConversacion($: EngineInterface): Promise<number> {
   try {
@@ -245,18 +269,12 @@ async function refrescar($: EngineInterface): Promise<void> {
   } catch {
     // Antes de la primera respuesta no hay cifras.
   }
-  let estado: EstadoSesion | null = null
-  if (config.panelEstado && sesion) {
-    try {
-      estado = parsearEstado(await $.fs.read(`${casa}/.claude/status/${sesion}.md`))
-    } catch {
-      estado = null
-    }
-  }
+  const estado = await leerEstado($)
+  const copiloto = activo && (await copilotoDesde($)) !== ''
   const anterior = await read($, vista)
   avisarPreguntasNuevas($, numero, estado, anterior.estado, activo)
   // Apagado conduce el titular: un «seguir» en pausa deja de aplicar.
-  await update($, vista, v => ({ ...v, activo, autorizado, motivo, contextoPct, tokens, ventana, estado, pendiente: pendiente?.tipo ?? '', pausa: activo ? (v.pausa ?? '') : '' }))
+  await update($, vista, v => ({ ...v, activo, autorizado, motivo, contextoPct, tokens, ventana, estado, copiloto, pendiente: pendiente?.tipo ?? '', pausa: activo ? (v.pausa ?? '') : '' }))
   const texto = autorizado ? (activo ? '● Antimxl' : '○ Antimxl apagado') : ''
   if (texto !== ultimoTextoDeEstado) {
     ultimoTextoDeEstado = texto
@@ -607,6 +625,7 @@ function lineaDeDetalle(v: Vista): string {
   const partes: string[] = []
   // Primero: la banda corta el final cuando no cabe.
   if (v.pausa) partes.push('en pausa: escribe «sigue»')
+  if (v.copiloto) partes.push('copiloto')
   if (v.contextoPct !== null) partes.push(`contexto ${v.contextoPct}%`)
   if (v.compactaciones > 0) partes.push(`${v.compactaciones} compactaci${v.compactaciones === 1 ? 'ón' : 'ones'}`)
   const pasos = v.estado?.pasos.filter(paso => paso.nivel === 0) ?? []
@@ -628,7 +647,7 @@ function resumenDeEstado(v: Vista): string {
   const detalle = lineaDeDetalle(v)
   return [
     `Antimxl está ${v.activo ? 'encendido' : 'apagado'}${detalle ? ` (${detalle})` : ''}.`,
-    'Uso: /antimxl encender | apagar | panel | compactar | nube [nota] | mandato [objetivo] | estado',
+    'Uso: /antimxl encender | apagar | panel | compactar | nube [nota] | mandato [objetivo] | copiloto [encender|apagar] | estado',
   ].join('\n')
 }
 
@@ -730,8 +749,8 @@ export const register: Register = on => {
 
     await intentar(() => $.command.register({
       name: 'antimxl',
-      description: 'Antimxl: ver estado, encender, apagar, abrir el panel, compactar, continuar en la nube o preparar un mandato',
-      argumentHint: '[estado|encender|apagar|panel|compactar|nube|mandato]',
+      description: 'Antimxl: ver estado, encender, apagar, abrir el panel, compactar, continuar en la nube, preparar un mandato o encender el copiloto',
+      argumentHint: '[estado|encender|apagar|panel|compactar|nube|mandato|copiloto]',
     }))
     if (autorizado) {
       await intentar(() => $.tool.register({
@@ -783,6 +802,7 @@ export const register: Register = on => {
       compactarEntreFases: config.compactarEntreFases,
       compactarAntesDePreguntar: config.compactarAntesDePreguntar,
       equiposDeConfianza,
+      copiloto: await copilotoDesde($),
     })
     return { ...compuesto, sections: [...compuesto.sections, { id: 'antimxl', text: texto, scope: 'session' as const }] }
   })
@@ -806,6 +826,20 @@ export const register: Register = on => {
       await encolar($, { tipo: 'manual', instrucciones: CONSERVAR })
       await refrescar($)
       return { text: 'Compactaré el contexto en cuanto la sesión quede en reposo.' }
+    }
+    if (orden === 'copiloto') {
+      const accion = e.args.trim().split(/\s+/)[1]?.toLowerCase() ?? ''
+      const encender = accion === 'encender' || accion === 'on'
+      if (encender || accion === 'apagar' || accion === 'off') {
+        // Encenderlo es la autorización expresa del titular: no vale si el comando no viene de él (un plugin, un aviso).
+        if (encender && !DEL_TITULAR.has(e.origin?.kind ?? 'unclassified')) return { text: 'Sólo el titular enciende el copiloto: que escriba él /antimxl copiloto encender.' }
+        await escribirJson($, `${casa}/.antimxl/copiloto.json`, { activo: encender, cambiado: new Date(await $.clock.now()).toISOString(), por: 'sesion' })
+        if (((await copilotoDesde($)) !== '') !== encender) return { text: 'No pude guardar el copiloto en ~/.antimxl/copiloto.json (¿falta `antimxl instalar`?).' }
+        await refrescar($)
+        return { text: encender ? `Copiloto encendido con tu autorización. ${QUE_HACE_EL_COPILOTO} /antimxl copiloto apagar lo apaga.` : 'Copiloto apagado: las preguntas vuelven a esperarte a ti. /antimxl copiloto encender lo enciende otra vez.' }
+      }
+      const desde = await copilotoDesde($)
+      return { text: desde ? `Copiloto encendido desde ${desde}. ${QUE_HACE_EL_COPILOTO} /antimxl copiloto apagar lo apaga.` : `Copiloto apagado. /antimxl copiloto encender lo enciende con tu autorización. ${QUE_HACE_EL_COPILOTO}` }
     }
     if (orden === 'nube' || orden === 'cloud') {
       // Deja el pedido en la caja del prompt (en la terminal, /teleport); lo que sigue a «nube» es una nota del titular.
@@ -927,6 +961,26 @@ export const register: Register = on => {
       instrucciones: `${CONSERVAR}\nLa sesión espera la respuesta del titular a esta pregunta; consérvala textual:\n${pregunta}`,
     })
     return respuesta
+  })
+
+  // Copiloto: antes de que la sesión pare con preguntas nuevas en Waiting on you, que las revise el agente antimxl:copiloto.
+  // Una sola vez por pregunta: las que ya revisó, o que esta compuerta ya mandó revisar, dejan parar.
+  on('classic.Stop', async ($, e, next) => {
+    if (e.agent_id || !(await estaActivo($)) || !(await copilotoDesde($))) return next(e)
+    const nuevas = preguntas(await leerEstado($)).filter(pregunta => !revisadas.has(pregunta))
+    if (nuevas.length === 0) return next(e)
+    for (const pregunta of nuevas) revisadas.add(pregunta)
+    const cuales = nuevas.length === 1 ? 'la pregunta nueva' : `las ${nuevas.length} preguntas nuevas`
+    return {
+      block: `Copiloto de Antimxl: antes de parar, pasa ${cuales} de \`# Waiting on you\` al agente \`${COPILOTO}\` con la ruta del archivo de estado. Lo que resuelva es decisión tuya: quítalo de \`# Waiting on you\`, anótalo en \`# Steps\` como \`- [x] Copiloto: …\` y sigue; para sólo con lo que deje para el titular. Si ya se las pasaste, termina.`,
+    }
+  })
+
+  // La sesión consultó al copiloto: las preguntas que hay en Waiting on you ya las revisó.
+  on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
+    const resultado = await next(e)
+    if (e.subagent_type === COPILOTO) for (const pregunta of preguntas(await leerEstado($))) revisadas.add(pregunta)
+    return resultado
   })
 
   // Respaldo del umbral: si el contexto pasa del umbral (335 000 tokens por defecto), se compacta al terminar el turno.
