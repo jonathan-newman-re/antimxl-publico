@@ -32,6 +32,8 @@ REVIEWED = "3cf58a9"
 MARKETPLACE = "status-pane"
 PLUGINS = {"status-pane-inbox": "plugin", "status-pane-request-view": "request-view-plugin"}
 GATE = "status-gate.py"
+# Lo que Antimxl usa del clon. Upstream lo quitó al reescribirse en Go como pitwall.
+NECESARIOS = ("bin/status-pane", f"hooks/{GATE}")
 WINDOWS = os.name == "nt"
 PATCH = Path(__file__).resolve().parent / "windows.patch"
 # Que una variable heredada (por ejemplo, dentro de un hook de git) no lleve los comandos a otro repositorio.
@@ -169,6 +171,22 @@ class Instalacion:
                 return False
             return self.git("apply", "--cached", "--check", self.parche, env=env).returncode == 0
 
+    def sirve(self, commit: str) -> bool:
+        """Si commit trae el visor y la compuerta."""
+        return all(self.git("cat-file", "-e", f"{commit}:{archivo}").returncode == 0 for archivo in NECESARIOS)
+
+    def volver_a_la_revisada(self) -> None:
+        """Lleva el clon a REVIEWED cuando su versión ya no trae el visor y la compuerta, sin perder cambios locales."""
+        if not self.sirve(REVIEWED):
+            raise Falla(f"{self.clon} no parece un clon de status-pane (falta {' o '.join(NECESARIOS)}); no lo toco.")
+        self.aviso(
+            f"la versión actual de upstream ({corto(self.rev('HEAD'))}) ya no trae {' ni '.join(NECESARIOS)}; "
+            f"dejo el clon en {REVIEWED}, la versión revisada."
+        )
+        r = self.git("reset", "-q", "--keep", REVIEWED, cambia=True)
+        if r.returncode != 0:
+            raise Falla(f"git reset --keep {REVIEWED} falló: {r.stderr.strip()}")
+
     def clonar(self) -> None:
         cmd = ["git", "clone", "-q"]
         if WINDOWS:
@@ -187,6 +205,8 @@ class Instalacion:
         if r.returncode != 0:
             raise Falla(f"git clone {REPO} falló (código {r.returncode}).")
         if not WINDOWS:
+            if not self.sirve("HEAD"):
+                self.volver_a_la_revisada()
             return
         objetivo = self.rev("HEAD")
         if not self.parche_aplica(objetivo):
@@ -203,9 +223,11 @@ class Instalacion:
         self.aplicar()
 
     def actualizar(self) -> None:
-        for archivo in ("bin/status-pane", f"hooks/{GATE}"):
-            if self.git("cat-file", "-e", f"HEAD:{archivo}").returncode != 0:
-                raise Falla(f"{self.clon} no parece un clon de status-pane (falta {archivo}); no lo toco.")
+        if not self.sirve("HEAD"):
+            # Un instalador anterior pudo avanzar el clon hasta pitwall. Con commits propios no lo toco.
+            if self.git("merge-base", "--is-ancestor", "HEAD", "@{u}").returncode != 0:
+                raise Falla(f"{self.clon} no trae {' ni '.join(NECESARIOS)} y tiene commits propios o no sigue a upstream; no lo toco.")
+            self.volver_a_la_revisada()
         r = self.git("fetch", "-q", cambia=True, red=True)
         if r.returncode != 0:
             self.aviso(f"git fetch falló; sigo con lo que ya tiene el clon. {r.stderr.strip()}")
@@ -237,6 +259,12 @@ class Instalacion:
             self.error(
                 f"upstream avanzó a {corto(upstream)}, pero windows.patch no aplica ahí; el clon se queda en "
                 f"{corto(head)} con el parche. Para avanzar hace falta un parche nuevo."
+            )
+            return head
+        if not self.sirve(upstream):
+            self.aviso(
+                f"upstream avanzó a {corto(upstream)}, que ya no trae {' ni '.join(NECESARIOS)}; "
+                f"el clon se queda en {corto(head)}."
             )
             return head
         return upstream
