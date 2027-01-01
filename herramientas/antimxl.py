@@ -67,10 +67,15 @@ def leer_json(ruta: Path, defecto=None):
         return defecto
 
 
+def escribir_texto(ruta: Path, texto: str) -> None:
+    """UTF-8 con LF en todos los sistemas: `write_text` sólo acepta `newline` desde Python 3.10."""
+    ruta.write_bytes(texto.encode("utf-8"))
+
+
 def escribir_json(ruta: Path, valor) -> None:
     ruta.parent.mkdir(parents=True, exist_ok=True)
     temporal = ruta.with_suffix(ruta.suffix + ".tmp")
-    temporal.write_text(json.dumps(valor, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    escribir_texto(temporal, json.dumps(valor, indent=2, ensure_ascii=False) + "\n")
     os.replace(temporal, ruta)
 
 
@@ -825,7 +830,7 @@ def cmd_ficha(a) -> int:
             texto += [f"Por confirmar: {por_confirmar} nota(s) (`cerrajero ficha _por_confirmar`).", ""]
         texto += ["Para completarla: `antimxl ficha --preguntas`.", ""]
         FICHA_CUADRO.parent.mkdir(parents=True, exist_ok=True)
-        FICHA_CUADRO.write_text("\n".join(texto), encoding="utf-8", newline="\n")
+        escribir_texto(FICHA_CUADRO, "\n".join(texto))
         print(f"Cuadro guardado en {FICHA_CUADRO}.")
     return 0
 
@@ -965,7 +970,7 @@ def reescribir_autorizados(base: Path, lista: list[str]) -> None:
     ruta = base / LISTA
     datos = leer_json(ruta, {}) or {}
     datos["huellas"] = lista
-    ruta.write_text(json.dumps(datos, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    escribir_texto(ruta, json.dumps(datos, ensure_ascii=False, indent=2) + "\n")
 
 
 def git(base: Path, *args: str) -> subprocess.CompletedProcess:
@@ -1160,11 +1165,11 @@ def cmd_exportar(a) -> int:
         origen, copia = base / nombre, destino / nombre
         copia.parent.mkdir(parents=True, exist_ok=True)
         if nombre == LISTA:
-            copia.write_text(json.dumps(LISTA_PUBLICA, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+            escribir_texto(copia, json.dumps(LISTA_PUBLICA, ensure_ascii=False, indent=2) + "\n")
         elif nombre.endswith(".md"):
-            copia.write_text(para_publicar(origen.read_text(encoding="utf-8"), a.repo), encoding="utf-8", newline="\n")
+            escribir_texto(copia, para_publicar(origen.read_text(encoding="utf-8"), a.repo))
         elif nombre.endswith(".py"):
-            copia.write_text(codigo_para_publicar(origen.read_text(encoding="utf-8")), encoding="utf-8", newline="\n")
+            escribir_texto(copia, codigo_para_publicar(origen.read_text(encoding="utf-8")))
             shutil.copymode(origen, copia)
         else:
             shutil.copy2(origen, copia)
@@ -1276,7 +1281,7 @@ def instalar_cli(simular: bool) -> Path:
     else:
         sh = f'#!/bin/sh\nexec "{python}" -I "{destino}" "$@"\n'
     lanzador = bin_dir / "antimxl"
-    lanzador.write_text(sh, encoding="utf-8", newline="\n")
+    escribir_texto(lanzador, sh)
     try:
         lanzador.chmod(0o755)
     except OSError:
