@@ -8,8 +8,8 @@ import { reglas } from './reglas'
 
 // Antimxl: modo autónomo con interruptor. Mientras está encendido añade sus reglas al prompt de
 // sistema, compacta el contexto al cerrar cada fase y antes de cada pregunta, muestra su estado
-// (banda sobre el prompt, línea de estado y panel), ofrece el botón «Nube» para continuar la sesión
-// en la nube y deja una ficha por sesión (la lee `antimxl sesiones`).
+// (banda sobre el prompt, línea de estado y panel), ofrece los botones «Nube» (continuar la sesión en
+// la nube) y «Terminar» (darla por terminada) y deja una ficha por sesión (la lee `antimxl sesiones`).
 // El interruptor es ~/.antimxl/estado.json: lo cambian /antimxl y la CLI `antimxl`.
 // La compactación la hace un temporizador que nace en session.start: el motor la rechaza mientras
 // corre un turno, así que la reintenta con esperas crecientes y, al cerrar una fase, luego manda seguir.
@@ -20,10 +20,10 @@ import { reglas } from './reglas'
 
 const PANEL = 'antimxl'
 const FASE = 'mcp__antimxl__fase'
-// El agente de agents/copiloto.md: decide por el titular las preguntas con opción recomendada que no le están reservadas.
+// El agente de agents/copiloto.md: estudia y responde por el titular las preguntas que no le están reservadas.
 const COPILOTO = 'antimxl:copiloto'
 const QUE_HACE_EL_COPILOTO =
-  'Cuando la sesión vaya a dejarte preguntas, el agente antimxl:copiloto decide las que tienen opción recomendada y no te están reservadas, y la sesión sigue; las demás te esperan como siempre. Gastos, secretos, 2FA, OAuth, términos, envíos, publicar y los permisos de Claude Code siguen siendo tuyos.'
+  'Cuando la sesión vaya a dejarte preguntas, el agente antimxl:copiloto las estudia y las responde, y la sesión sigue. A ti sólo te llegan las de publicar o enviar, comprar o contratar, lo que no se puede deshacer y lo que exige tu mano: secretos, 2FA, OAuth, términos y los permisos de Claude Code.'
 const FASE_FALLIDA = 'Antimxl no pudo registrar la fase; sigue con normalidad en este turno.'
 
 type Config = {
@@ -126,8 +126,9 @@ let comandoRechazado = 0
 let estadoComando = ''
 let inicioDeTurno = 0
 let tokensAlEnviar = 0
-// Un «Nube» en curso: un segundo clic antes de que termine su turno no manda otro pedido.
-let nubePendiente = false
+// El pedido de un clic («Nube» o «Terminar») en curso: otro clic antes de que termine su turno no manda otro.
+type PedidoDeClic = 'continuar en la nube' | 'terminar la sesión'
+let pedidoEnCurso: PedidoDeClic | '' = ''
 // Las preguntas de Waiting on you que el copiloto ya revisó o que la compuerta ya le mandó revisar.
 // shortcut: vive en el módulo, así que tras recargar el mod la compuerta las manda revisar una vez más; si molesta, pasarla a $.state.
 const revisadas = new Set<string>()
@@ -657,13 +658,7 @@ function resumenDeEstado(v: Vista): string {
 // el consentimiento del titular (su clic o su comando), así que ese turno cuenta como suyo.
 // `/antimxl nube` no puede mandarlo él (un comando no puede mandar un prompt que espere turno): deja el pedido en la
 // caja del prompt para que el titular lo envíe.
-type OrigenNube = 'banda' | 'panel'
-type RutaNube = 'terminal' | 'app' | 'repetido'
-
-const CONSENTIMIENTO_NUBE: Record<OrigenNube, string> = {
-  banda: 'El titular pulsó «Nube» en la banda de Antimxl para continuar la sesión en la nube.',
-  panel: 'El titular pulsó «Nube» en el panel de Antimxl para continuar la sesión en la nube.',
-}
+type OrigenClic = 'la banda' | 'el panel'
 
 function pedidoDeNube(nota = ''): string {
   return [
@@ -678,34 +673,64 @@ function pedidoDeNube(nota = ''): string {
     .join('\n')
 }
 
-// El clic en «Nube». Lo primero es la llamada que lleva el consentimiento, dentro del gesto del titular; no se
-// espera: el prompt entra cuando la sesión queda en reposo. Después, la contabilidad: el titular toma el mando, así
-// que un «seguir» pendiente de Antimxl ya no aplica y la pausa se quita.
-function continuarEnLaNube($: EngineInterface, origen: OrigenNube, enTerminal: boolean): RutaNube {
-  if (nubePendiente) return 'repetido'
-  nubePendiente = true
-  const soltar = (motivoDelFallo?: unknown) => {
-    nubePendiente = false
-    if (motivoDelFallo !== undefined) $.ui.toast(`Antimxl no pudo continuar en la nube: ${textoDeError(motivoDelFallo)}`)
+// Terminar: el titular da la sesión por terminada aunque queden preguntas abiertas. Las secciones de la barra lateral
+// sólo las mueve el modelo (las herramientas ccd_sidebar de la app), así que, como «Nube», es un pedido a la sesión.
+const PEDIDO_TERMINAR = [
+  'Doy por terminada esta sesión, aunque queden preguntas abiertas o pasos pendientes.',
+  '1. No empieces nada más ni consultes al copiloto. Detén los agentes y las esperas que esta sesión dejó en segundo plano. Lo que esté a medias se queda como está: sin commit, push, envíos ni borrados.',
+  '2. Pásala a su sección de la barra lateral: con `mcp__ccd_sidebar__list_sections` elige la que corresponda a lo que se trabajó (si mis instrucciones dicen cómo elegirla, síguelas) y muévela con `mcp__ccd_sidebar__move_sessions` (`session_ids: ["self"]`). Eso la desfija: no la vuelvas a fijar, aunque mis instrucciones pidan dejar fijada una sesión con pendientes. No crees secciones; si ninguna corresponde, sólo desfíjala con `mcp__ccd_sidebar__set_pinned`. Si esas herramientas no están, dilo en una línea.',
+  '3. Si llevas archivo de estado, al final: deja `# Waiting on you` vacío, con cada pregunta abierta como `- [ ] Abierta al terminar: …` en `# Steps`, y el paso en curso como `[~]`.',
+  '4. Cierra con dos o tres líneas: qué quedó hecho y qué quedó abierto. Sin preguntas.',
+].join('\n')
+
+// Un clic en «Nube» o «Terminar». Lo primero es la llamada que lleva el consentimiento, dentro del gesto del titular;
+// no se espera. Después, la contabilidad: el titular toma el mando, así que un «seguir» pendiente de Antimxl ya no
+// aplica y la pausa se quita. `mandar` resuelve con el motivo si el pedido no entró.
+function atenderClic($: EngineInterface, pedido: PedidoDeClic, mandar: () => Promise<string | undefined>): void {
+  if (pedidoEnCurso) {
+    $.ui.toast(`Antimxl ya pidió ${pedidoEnCurso}: espera a que termine ese turno.`)
+    return
   }
-  if (enTerminal) {
-    void $.command.run({ command: 'teleport' }).then(() => soltar(), soltar)
-  } else {
-    void $.prompt
-      .submit({ text: pedidoDeNube(), asUser: true, consent: CONSENTIMIENTO_NUBE[origen] })
-      // Entró: el turno que abre lo suelta al terminar. Descartado (un Stop, un límite del anfitrión): se dice.
-      .then(resultado => (resultado.drop !== undefined ? soltar(resultado.drop || 'el prompt no entró') : undefined), soltar)
+  pedidoEnCurso = pedido
+  const fallo = (motivoDelFallo: unknown) => {
+    pedidoEnCurso = ''
+    $.ui.toast(`Antimxl no pudo ${pedido}: ${textoDeError(motivoDelFallo)}`)
   }
+  // Entró: el turno que abre lo suelta al terminar. Descartado (un Stop, un límite del anfitrión): se dice.
+  void mandar().then(motivoDelFallo => (motivoDelFallo !== undefined ? fallo(motivoDelFallo) : undefined), fallo)
   promptsDelTitular++
   void guardarCola($).catch(() => undefined)
   void update($, vista, v => ({ ...v, pausa: '' })).catch(() => undefined)
-  return enTerminal ? 'terminal' : 'app'
 }
 
-function pulsarNube($: EngineInterface, origen: OrigenNube, surface: string): void {
-  if (continuarEnLaNube($, origen, interactiva && surface === 'terminal') === 'repetido') {
-    $.ui.toast('Antimxl ya pidió continuar en la nube: espera a que termine ese turno.')
-  }
+const motivoDeDescarte = (resultado: { drop?: string }) => (resultado.drop !== undefined ? resultado.drop || 'el prompt no entró' : undefined)
+
+function pulsarNube($: EngineInterface, origen: OrigenClic, surface: string): void {
+  atenderClic($, 'continuar en la nube', () =>
+    interactiva && surface === 'terminal'
+      ? $.command.run({ command: 'teleport' }).then(() => {
+          pedidoEnCurso = ''
+          return undefined
+        })
+      : $.prompt
+          .submit({ text: pedidoDeNube(), asUser: true, consent: `El titular pulsó «Nube» en ${origen} de Antimxl para continuar la sesión en la nube.` })
+          .then(motivoDeDescarte),
+  )
+}
+
+// Con un turno en curso entra en él (`wait: false`, que no admite `consent`): un turno autónomo puede durar mucho y
+// terminar no debe esperar a que acabe. En reposo abre su propio turno, respaldado por el clic.
+export function envioDeTerminar(origen: OrigenClic, enTurno: boolean) {
+  const pedido = { text: PEDIDO_TERMINAR, asUser: true as const }
+  return enTurno ? { ...pedido, wait: false } : { ...pedido, consent: `El titular pulsó «Terminar» en ${origen} de Antimxl para dar por terminada la sesión.` }
+}
+
+function pulsarTerminar($: EngineInterface, origen: OrigenClic, abiertas: readonly string[]): void {
+  atenderClic($, 'terminar la sesión', () => {
+    // Las preguntas que quedan abiertas ya no pasan por la compuerta del copiloto.
+    for (const pregunta of abiertas) revisadas.add(pregunta)
+    return $.prompt.submit(envioDeTerminar(origen, turnoEnCurso)).then(motivoDeDescarte)
+  })
 }
 
 // La plantilla de `/antimxl mandato`: lo que el titular autoriza de una vez al empezar. Los gastos
@@ -939,8 +964,8 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     if (!e.agentId) {
       turnoEnCurso = false
-      // El turno que abrió «Nube» terminó (movió la sesión o dijo por qué no): otro clic vuelve a pedirlo.
-      nubePendiente = false
+      // El turno que abrió el clic terminó (hizo lo pedido o dijo por qué no): otro clic vuelve a pedirlo.
+      pedidoEnCurso = ''
     }
     const respuesta = await next(e)
     if (e.agentId) return respuesta
@@ -1035,7 +1060,8 @@ export const register: Register = on => {
         </Text>
         <Button key="panel" label="Panel" onPress={() => void $.ui.open({ id: PANEL, title: 'Antimxl' })} />
         <Button key="interruptor" label={v.activo ? 'Apagar' : 'Encender'} onPress={() => void cambiar($, !v.activo)} />
-        <Button key="nube" label="Nube" onPress={() => pulsarNube($, 'banda', e.surface)} />
+        <Button key="nube" label="Nube" onPress={() => pulsarNube($, 'la banda', e.surface)} />
+        <Button key="terminar" label="Terminar" onPress={() => pulsarTerminar($, 'la banda', preguntas(v.estado))} />
       </Box>
     )
   })
@@ -1071,7 +1097,8 @@ export const register: Register = on => {
             label="Compactar"
             onPress={() => void encolar($, { tipo: 'manual', instrucciones: CONSERVAR }).then(() => refrescar($)).catch(() => undefined)}
           />
-          <Button key="nube" label="Nube" onPress={() => pulsarNube($, 'panel', e.surface)} />
+          <Button key="nube" label="Nube" onPress={() => pulsarNube($, 'el panel', e.surface)} />
+          <Button key="terminar" label="Terminar" onPress={() => pulsarTerminar($, 'el panel', preguntas(v.estado))} />
         </Box>
         <Text dimColor wrap="wrap">
           {[

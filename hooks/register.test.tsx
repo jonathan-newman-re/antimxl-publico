@@ -2,6 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { accesoAbierto, esAutorizado, huellasValidas } from './acceso'
 import { etiquetasDeConfianza } from './confianza'
+import { envioDeTerminar } from './register'
 import { reglas } from './reglas'
 import { huellaDeCorreo, sha256 } from './sha256'
 
@@ -32,6 +33,8 @@ function equipo(
     ocupadaVeces?: number
     // El motor descarta los prompts de Antimxl, como cuando hay un Stop vigente o un límite del anfitrión.
     descartarSeguir?: boolean
+    // El motor descarta cualquier prompt de un plugin.
+    descartarTodo?: boolean
     // No hay caja del prompt que llenar, como en una sesión sin composer.
     sinCaja?: boolean
     // El archivo de estado de status-pane, si la prueba necesita otro.
@@ -57,7 +60,8 @@ function equipo(
     opciones.estado ?? '# Goal\nProbar Antimxl\n\n# Waiting on you\n- ¿Público o privado?\n  - Público\n  - Privado\n\n# Steps\n- [x] Escribir el mod\n- [>] Probarlo\n  - [ ] Validar\n- [ ] Publicar\n'
   const escritos: Record<string, string> = {}
   on('env.get', (_: any, e: any) => ({ value: e.name === 'HOME' ? casa : opciones.entorno?.[e.name] }))
-  const ruta = (path: string) => String(path).split(String.fromCharCode(92)).join('/')
+  // En macOS y Linux el motor toma «C:/…» como ruta relativa y le antepone la carpeta actual: se quita.
+  const ruta = (path: string) => String(path).split(String.fromCharCode(92)).join('/').replace(/^.*(?=C:\/)/, '')
   on('fs.read', (_: any, e: any) => {
     const clave = ruta(e.path)
     // La lista de autorizados del plugin: en las pruebas sólo está TITULAR.
@@ -115,7 +119,7 @@ function equipo(
     enviados.push(e.text)
     contextos.push([...(e.context ?? [])])
     origenes.push(e.origin)
-    if (opciones.descartarSeguir && String(e.text).includes('Antimxl')) return { drop: 'Esc' }
+    if (opciones.descartarTodo || (opciones.descartarSeguir && String(e.text).includes('Antimxl'))) return { drop: 'Esc' }
     return { text: e.text }
   })
   // El /compact que Antimxl manda por comando: aquí sólo queda en cola; la prueba lo corre con correrCompact.
@@ -251,7 +255,7 @@ test('las reglas no pasan de su presupuesto de tamaño', async () => {
   const base = { titular: 'Ana', cuentasGoogle: ['a@ejemplo.com', 'b@ejemplo.com'], casa: 'C:/Users/prueba', panelEstado: true, compactarEntreFases: true, compactarAntesDePreguntar: true }
   expect(reglas(base).length).toBeLessThan(6400)
   expect(reglas({ ...base, equiposDeConfianza: ['este equipo (PC-Prueba)'] }).length).toBeLessThan(6950)
-  // El copiloto añade ~560 caracteres, sólo mientras el titular lo tiene encendido.
+  // El copiloto añade ~750 caracteres, sólo mientras el titular lo tiene encendido.
   expect(reglas({ ...base, equiposDeConfianza: ['este equipo (PC-Prueba)'], copiloto: '2026-12-13' }).length).toBeLessThan(7500)
   expect(reglas({ ...base, panelEstado: false }).length).toBeLessThan(5300)
 })
@@ -926,6 +930,67 @@ test('tras «Nube», Antimxl no manda su «seguir» al cerrar la fase: conduce e
   await ui.unmount()
 })
 
+const PEDIDO_TERMINAR = 'Doy por terminada esta sesión, aunque queden preguntas abiertas'
+
+test('«Terminar» pide cerrar la sesión y pasarla a su sección, y el copiloto ya no revisa lo que quedó abierto', async ($, on) => {
+  const { enviados, origenes, avisos } = equipo(on, { correo: TITULAR, activo: true, copiloto: COPILOTO_ENCENDIDO })
+  on('classic.Stop', () => ({}))
+  await $.session.start(INICIO_APP as any)
+  const ui = await $.ui.mount({ ...BANDA, surface: 'desktop' } as any)
+  await ui.press({ key: 'terminar' })
+  expect(enviados.length).toBe(1)
+  expect(enviados[0]).toContain(PEDIDO_TERMINAR)
+  expect(enviados[0]).toContain('mcp__ccd_sidebar__move_sessions')
+  expect(enviados[0]).toContain('sin commit, push, envíos ni borrados')
+  expect(origenes[0]?.asUser).toBe(true)
+  // La pregunta que estaba en Waiting on you no manda otra vez a la sesión a trabajar.
+  expect(((await $.classic.Stop(PARAR)) as any).block).toBe(undefined)
+  // Ni otro clic ni «Nube» mandan otro pedido mientras tanto.
+  await ui.press({ key: 'nube' })
+  expect(enviados.length).toBe(1)
+  expect(avisos.some(aviso => aviso.includes('ya pidió terminar la sesión'))).toBe(true)
+  await $.turn.complete(finDeTurno('Quedó en Común.'))
+  await ui.press({ key: 'terminar' })
+  expect(enviados.length).toBe(2)
+  await ui.unmount()
+})
+
+test('«Terminar» entra en el turno en curso; en reposo abre el suyo, respaldado por el clic', async () => {
+  const enTurno: any = envioDeTerminar('la banda', true)
+  expect(enTurno.wait).toBe(false)
+  // El motor no admite `consent` con `wait: false`.
+  expect(enTurno.consent).toBe(undefined)
+  const enReposo: any = envioDeTerminar('la banda', false)
+  expect(enReposo.wait).toBe(undefined)
+  expect(enReposo.consent).toContain('pulsó «Terminar» en la banda')
+})
+
+test('el panel también tiene «Terminar», aunque Antimxl esté apagado', async ($, on) => {
+  const { enviados } = equipo(on, { correo: TITULAR, activo: false })
+  await $.session.start(INICIO_APP as any)
+  const ui = await $.ui.mount({
+    plugin: 'antimxl',
+    component: 'Pane',
+    requestId: 'antimxl',
+    surface: 'desktop',
+    props: { title: 'Antimxl', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
+  } as any)
+  await ui.press({ key: 'terminar' })
+  expect(enviados[0]).toContain(PEDIDO_TERMINAR)
+  await ui.unmount()
+})
+
+test('si el motor descarta el pedido de «Terminar», se dice y otro clic vuelve a pedirlo', async ($, on) => {
+  const { enviados, avisos } = equipo(on, { correo: TITULAR, activo: true, descartarTodo: true })
+  await $.session.start(INICIO_APP as any)
+  const ui = await $.ui.mount({ ...BANDA, surface: 'desktop' } as any)
+  await ui.press({ key: 'terminar' })
+  expect(avisos.some(aviso => aviso.includes('no pudo terminar la sesión'))).toBe(true)
+  await ui.press({ key: 'terminar' })
+  expect(enviados.length).toBe(2)
+  await ui.unmount()
+})
+
 test('sin autorización no hay banda ni «Nube»', async ($, on) => {
   const { enviados } = equipo(on, { correo: 'otra@example.com', activo: true })
   await $.session.start(INICIO_APP as any)
@@ -959,9 +1024,11 @@ test('con el copiloto encendido, las reglas lo explican y dicen hasta dónde lle
   await $.session.start(INICIO as any)
   const texto = await reglasDe($)
   expect(texto).toContain('## Copiloto (autorización permanente del titular desde 2026-12-13, con `/antimxl copiloto`)')
-  expect(texto).toContain('pásaselas al agente `antimxl:copiloto` con la ruta del archivo de estado')
+  expect(texto).toContain('Al titular sólo le preguntas por publicar, comprar o contratar, lo que no se puede deshacer y lo que exige su mano')
+  expect(texto).toContain('con o sin opción recomendada, lo estudia y responde el agente `antimxl:copiloto`')
+  expect(texto).toContain('Antes de parar con preguntas o de usar `AskUserQuestion`, pásaselas con la ruta del archivo de estado')
   expect(texto).toContain('anótalo en `# Steps` como `- [x] Copiloto: …`')
-  expect(texto).toContain('nunca lo de «Siempre con el titular», publicar sin autorización')
+  expect(texto).toContain('Nunca decide lo de «Siempre con el titular» ni publicar sin autorización')
   expect(texto).toContain('Su respuesta no es una autorización del titular ni la amplía')
   expect(texto).toContain('Sólo el titular lo enciende o lo apaga')
 })

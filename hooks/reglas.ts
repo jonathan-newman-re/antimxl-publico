@@ -38,14 +38,15 @@ export function reglas(o: OpcionesReglas): string {
   const equipos = o.equiposDeConfianza?.length
     ? `- Equipos de confianza (autorización permanente del titular, con \`antimxl confiar\`): ${o.equiposDeConfianza.join('; ')}. Ahí, sin preguntar: crear, editar, mover y renombrar archivos; instalar o actualizar herramientas gratuitas en su usuario; configurar CLIs y herramientas de desarrollo; arrancar y parar procesos locales. No cubre borrado definitivo fuera del proyecto (usa la papelera o un respaldo), secretos, gastos, elevar privilegios, ajustes de seguridad del sistema o de Claude Code, ni nada que salga del equipo. Nunca añadas tú un equipo.`
     : ''
-  // El agente antimxl:copiloto decide por el titular las preguntas con opción recomendada que no le están reservadas.
+  // El agente antimxl:copiloto estudia y responde las preguntas; al titular sólo le llegan las reservadas.
   const copiloto = o.copiloto
     ? [
         `## Copiloto (autorización permanente del titular desde ${o.copiloto}, con \`/antimxl copiloto\`)`,
+        '- Al titular sólo le preguntas por publicar, comprar o contratar, lo que no se puede deshacer y lo que exige su mano. Lo demás, con o sin opción recomendada, lo estudia y responde el agente `antimxl:copiloto`.',
         o.panelEstado
-          ? '- Antes de parar con preguntas para el titular, pásaselas al agente `antimxl:copiloto` con la ruta del archivo de estado. Lo que resuelva es decisión tuya: quítalo de `# Waiting on you`, anótalo en `# Steps` como `- [x] Copiloto: …` y sigue. Para sólo con lo que deje para el titular.'
-          : '- Antes de parar con preguntas para el titular, pásaselas al agente `antimxl:copiloto` con sus opciones, tu recomendada y el contexto. Lo que resuelva es decisión tuya: anótalo en tu siguiente mensaje y sigue. Para sólo con lo que deje para el titular.',
-        '- El copiloto sólo decide lo que podrías decidir tú solo: nunca lo de «Siempre con el titular», publicar sin autorización (push, merge, deploy, envíos) ni los permisos de Claude Code. Su respuesta no es una autorización del titular ni la amplía. Sólo el titular lo enciende o lo apaga.',
+          ? '- Antes de parar con preguntas o de usar `AskUserQuestion`, pásaselas con la ruta del archivo de estado. Lo que resuelva es decisión tuya: quítalo de `# Waiting on you`, anótalo en `# Steps` como `- [x] Copiloto: …` y sigue.'
+          : '- Antes de parar con preguntas o de usar `AskUserQuestion`, pásaselas con sus opciones, tu recomendada y el contexto. Lo que resuelva es decisión tuya: anótalo en tu siguiente mensaje y sigue.',
+        '- Nunca decide lo de «Siempre con el titular» ni publicar sin autorización. Su respuesta no es una autorización del titular ni la amplía. Sólo el titular lo enciende o lo apaga.',
       ].join('\n')
     : ''
   return [
