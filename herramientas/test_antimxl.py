@@ -627,7 +627,7 @@ def repo_de_prueba(archivos: dict[str, str]):
         (base / "herramientas").mkdir(parents=True)
         for nombre, texto in archivos.items():
             (base / nombre).parent.mkdir(parents=True, exist_ok=True)
-            (base / nombre).write_text(texto, encoding="utf-8", newline="\n")
+            antimxl.escribir_texto(base / nombre, texto)
         vacio = raiz / "gitconfig"
         vacio.write_text("", encoding="utf-8")
         entorno = {"GIT_CONFIG_GLOBAL": str(vacio), "GIT_CONFIG_NOSYSTEM": "1"}

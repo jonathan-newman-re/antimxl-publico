@@ -6,7 +6,7 @@
 - una compuerta Stop (`hooks/status-gate.py`), que no deja cerrar el turno si el estado quedó atrasado o se contradice;
 - dos plugins: `status-pane-inbox` y `status-pane-request-view`.
 
-Esta carpeta lo adapta a Windows 11 ARM64 y a Antimxl. El parche solo se aplica en Windows: en macOS y Linux corre upstream tal cual (ver Notas).
+Esta carpeta lo adapta a Windows 11 ARM64 y a Antimxl. El parche solo se aplica en Windows: en macOS y Linux corre upstream sin parche (ver Notas).
 
 - `windows.patch`: el parche sobre upstream `3cf58a9`. Se aplica con `git apply windows.patch` en la raíz del clon.
 - `instalar.py`: el instalador. Usa Python 3.8 o posterior y solo la biblioteca estándar.
@@ -61,6 +61,7 @@ Si `claude` está en el PATH, `--claude` sobra. Prueba primero con `--dry-run`. 
 1. **Clona o adelanta el repositorio** en `~/.local/share/status-pane`, o en `STATUS_PANE_DIR`. Solo avanza por fast-forward.
    - En Windows clona sin checkout y con LF, restaura los archivos de upstream (`git checkout -- .`) y aplica `windows.patch`.
    - Si el parche no aplica sobre un upstream nuevo, el clon se queda en el commit anterior con el parche y el instalador termina con error. Al clonar desde cero, ese commit es `3cf58a9`.
+   - En macOS y Linux, si la versión de upstream ya no trae `bin/status-pane` o `hooks/status-gate.py` (se reescribió en Go como pitwall), el clon se queda en la versión que tenía. Al clonar desde cero, o si ya había avanzado hasta pitwall, pasa a `3cf58a9`.
    - Si `windows.patch` cambió (una versión nueva de Antimxl), guarda lo que había en un respaldo y aplica el parche nuevo.
    - Nunca deja el clon sin parche en Windows.
 2. **Registra la compuerta** en `hooks.Stop` de `~/.claude/settings.json`.
