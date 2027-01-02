@@ -24,7 +24,7 @@ CASA = Path.home()
 DATOS = CASA / ".antimxl"
 ESTADO = DATOS / "estado.json"
 CONFIG = DATOS / "config.json"
-# La autorización del titular para que el agente antimxl:copiloto decida por él las preguntas con opción recomendada.
+# La autorización del titular para que el agente antimxl:copiloto estudie y responda por él las preguntas no reservadas.
 COPILOTO = DATOS / "copiloto.json"
 SESIONES = DATOS / "sesiones"
 PLATAFORMAS = DATOS / "plataformas.json"
@@ -186,9 +186,10 @@ def cmd_apagar(a) -> int:
     return 0
 
 
-COPILOTO_HACE = ("cuando la sesión vaya a dejarte preguntas, el agente antimxl:copiloto decide las que tienen opción "
-                 "recomendada y no te están reservadas, y la sesión sigue; las demás te esperan como siempre")
-COPILOTO_NO_CUBRE = "gastos, secretos, 2FA, OAuth, términos, envíos, publicar ni los permisos de Claude Code"
+COPILOTO_HACE = ("cuando la sesión vaya a dejarte preguntas, el agente antimxl:copiloto las estudia y las responde, "
+                 "y la sesión sigue; a ti sólo te llegan las reservadas")
+COPILOTO_NO_CUBRE = ("publicar o enviar, comprar o contratar, lo que no se puede deshacer, secretos, 2FA, OAuth, "
+                     "términos ni los permisos de Claude Code")
 
 
 def copiloto_desde() -> str:
@@ -1355,7 +1356,7 @@ def main(argv=None) -> int:
         x = sub.add_parser(nombre, help=ayuda)
         x.add_argument("--por", default="cli", help="quién lo cambia (por ejemplo, cli)")
         x.set_defaults(fn=fn)
-    cp = sub.add_parser("copiloto", help="el agente que decide por el titular las preguntas con opción recomendada")
+    cp = sub.add_parser("copiloto", help="el agente que estudia y responde por el titular las preguntas no reservadas")
     cp.add_argument("accion", nargs="?", choices=("encender", "apagar"))
     cp.add_argument("--por", default="cli", help="quién lo cambia (por ejemplo, cli)")
     cp.set_defaults(fn=cmd_copiloto)

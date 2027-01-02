@@ -599,7 +599,7 @@ class Copiloto(unittest.TestCase):
             codigo, salida = correr_main(["copiloto", "encender", "--por", "titular, con sus palabras en la sesión"])
             self.assertEqual(codigo, 0)
             self.assertIn("Copiloto encendido desde", salida)
-            self.assertIn("No cubre: gastos, secretos", salida)
+            self.assertIn("No cubre: publicar o enviar, comprar o contratar", salida)
             guardado = json.loads((base / "copiloto.json").read_text(encoding="utf-8"))
             self.assertEqual((guardado["activo"], guardado["por"]), (True, "titular, con sus palabras en la sesión"))
             self.assertRegex(antimxl.copiloto_desde(), r"^\d{4}-\d{2}-\d{2}$")
